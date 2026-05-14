@@ -1,0 +1,536 @@
+#!/bin/bash
+# ABOUTME: CLI driver for ralph-run: sets up state/overlay, renders prompts, and runs agent loops.
+# ABOUTME: Supports HTL (single-run), AFK (multi-iteration), discovery, plan, and build modes.
+set -euo pipefail
+
+bootstrap_tool_root() {
+  local entrypoint_dir
+  entrypoint_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  local candidates=()
+  if [ -n "${RALPH_HOME:-}" ]; then
+    candidates+=("$(cd "$RALPH_HOME" && pwd)")
+  fi
+  if [ -n "${RALPH_TOOL_DIR:-}" ]; then
+    candidates+=("$(cd "$RALPH_TOOL_DIR" && pwd)")
+  fi
+  candidates+=("$(cd "$entrypoint_dir/.." && pwd)")
+  candidates+=("$HOME/.ralph/tool")
+
+  local base
+  for base in "${candidates[@]}"; do
+    if [ -f "$base/lib/ralph/common.sh" ]; then
+      echo "$base"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if ! RALPH_TOOL_ROOT="$(bootstrap_tool_root)"; then
+  echo "Could not find ralph runtime libraries. Set RALPH_HOME or RALPH_TOOL_DIR." >&2
+  exit 1
+fi
+
+RALPH_VERSION="$(cat "$RALPH_TOOL_ROOT/VERSION" 2>/dev/null || printf "0.1.0\n")"
+
+RALPH_LIB_DIR="$RALPH_TOOL_ROOT/lib/ralph"
+# shellcheck source=/dev/null
+source "$RALPH_LIB_DIR/common.sh"
+# shellcheck source=/dev/null
+source "$RALPH_LIB_DIR/backpressure.sh"
+# shellcheck source=/dev/null
+source "$RALPH_LIB_DIR/sandbox.sh"
+# shellcheck source=/dev/null
+source "$RALPH_LIB_DIR/loop.sh"
+
+SCRIPT_PATH="$(resolve_path "$0")"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+RALPH_HOME="${RALPH_HOME:-$RALPH_TOOL_ROOT}"
+
+if [ "${RALPH_SOURCE_ONLY:-0}" = "1" ]; then
+  return 0 2>/dev/null || exit 0
+fi
+
+MODE="build"
+MODE_EXPLICIT=0
+REPO_PATH=""
+RUN_ONCE=0
+ITERATIONS=0
+SETUP_ONLY=0
+PRINT_TUI_SNIPPET=0
+PLAN_ONLY=0
+PRINT_STATUS=0
+LOAD_PRD_PATH=""
+AUTO_BACKPRESSURE=0
+SETUP_NOTIFICATIONS=0
+NOTIFY_TEST=0
+INIT_MODE=0
+NEXT_MODE=0
+DOCTOR_MODE=0
+TDD_MODE="true"
+ALLOW_MAIN=0
+CLEAN_MODE=0
+FORCE_MODE=0
+PRD_STORY_COUNT=""
+MAX_DURATION="${RALPH_MAX_DURATION:-0}"
+SANDBOX_MODE="${RALPH_SANDBOX:-0}"
+SANDBOX_IMAGE="${RALPH_SANDBOX_IMAGE:-ralph-sandbox}"
+SANDBOX_BACKEND="${RALPH_SANDBOX_BACKEND:-docker}"
+SYNC_VERIFY=0
+E2B_SANDBOX_ID=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    discover|discover-bmad|discover-bmad-extended|plan|build)
+      MODE="$1"
+      MODE_EXPLICIT=1
+      shift
+      ;;
+    --repo)
+      [ -n "${2:-}" ] || { echo "Missing value for --repo" >&2; exit 1; }
+      REPO_PATH="$2"
+      shift 2
+      ;;
+    --once)
+      RUN_ONCE=1
+      shift
+      ;;
+    --iterations)
+      [ -n "${2:-}" ] || { echo "Missing value for --iterations" >&2; exit 1; }
+      if ! is_positive_int "$2"; then
+        echo "Invalid --iterations value: $2" >&2
+        exit 1
+      fi
+      ITERATIONS="$2"
+      shift 2
+      ;;
+    --setup-only)
+      SETUP_ONLY=1
+      shift
+      ;;
+    --load-prd)
+      [ -n "${2:-}" ] || { echo "Missing value for --load-prd" >&2; exit 1; }
+      LOAD_PRD_PATH="$2"
+      shift 2
+      ;;
+    --tui-snippet)
+      PRINT_TUI_SNIPPET=1
+      shift
+      ;;
+    --plan-only)
+      PLAN_ONLY=1
+      shift
+      ;;
+    --status)
+      PRINT_STATUS=1
+      shift
+      ;;
+    --setup-notifications)
+      SETUP_NOTIFICATIONS=1
+      shift
+      ;;
+    --notify-test)
+      NOTIFY_TEST=1
+      shift
+      ;;
+    --init)
+      INIT_MODE=1
+      shift
+      ;;
+    --auto-backpressure)
+      AUTO_BACKPRESSURE=1
+      shift
+      ;;
+    --next)
+      NEXT_MODE=1
+      shift
+      ;;
+    --doctor)
+      DOCTOR_MODE=1
+      shift
+      ;;
+    --tdd)
+      TDD_MODE="true"
+      shift
+      ;;
+    --no-tdd)
+      TDD_MODE="false"
+      shift
+      ;;
+    --allow-main)
+      ALLOW_MAIN=1
+      shift
+      ;;
+    --version)
+      echo "ralph-run $RALPH_VERSION"
+      exit 0
+      ;;
+    --max-duration)
+      [ -n "${2:-}" ] || { echo "Missing value for --max-duration" >&2; exit 1; }
+      case "$2" in
+        *[!0-9]*) echo "Invalid --max-duration value: $2" >&2; exit 1 ;;
+      esac
+      MAX_DURATION="$2"
+      shift 2
+      ;;
+    --sandbox)
+      SANDBOX_MODE=1
+      shift
+      ;;
+    --sandbox-image)
+      [ -n "${2:-}" ] || { echo "Missing value for --sandbox-image" >&2; exit 1; }
+      SANDBOX_IMAGE="$2"
+      SANDBOX_MODE=1
+      shift 2
+      ;;
+    --sandbox-backend)
+      [ -n "${2:-}" ] || { echo "Missing value for --sandbox-backend (docker|e2b)" >&2; exit 1; }
+      SANDBOX_BACKEND="$2"
+      SANDBOX_MODE=1
+      shift 2
+      ;;
+    --sync-verify)
+      SYNC_VERIFY=1
+      shift
+      ;;
+    --clean)
+      CLEAN_MODE=1
+      shift
+      ;;
+    --force)
+      FORCE_MODE=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown arg: $1" >&2
+      usage
+      exit 1
+      ;;
+  esac
+done
+
+case "$MAX_DURATION" in
+  *[!0-9]*) echo "Invalid RALPH_MAX_DURATION value: $MAX_DURATION" >&2; exit 1 ;;
+esac
+
+if [ -n "${RALPH_TDD:-}" ]; then
+  case "$RALPH_TDD" in
+    0|false|FALSE|no|NO) TDD_MODE="false" ;;
+    *) TDD_MODE="true" ;;
+  esac
+fi
+
+if [ "$RUN_ONCE" -eq 1 ] && [ "$ITERATIONS" -gt 0 ]; then
+  echo "Warning: --once overrides --iterations." >&2
+  ITERATIONS=0
+fi
+
+REPO_PATH="${REPO_PATH:-$(pwd)}"
+[ -n "$LOAD_PRD_PATH" ] && validate_prd_file "$LOAD_PRD_PATH"
+REPO_PATH="$(cd "$REPO_PATH" && pwd)"
+
+if [ "$SANDBOX_MODE" -eq 1 ]; then
+  if [ "$SANDBOX_BACKEND" = "e2b" ]; then
+    [ -n "${E2B_API_KEY:-}" ] || { echo "E2B_API_KEY not set. Required for --sandbox-backend e2b." >&2; exit 1; }
+    RALPH_E2B_BIN="$(dirname "$(resolve_path "$0")")/ralph-e2b"
+    [ -x "$RALPH_E2B_BIN" ] || { echo "ralph-e2b helper not found at $RALPH_E2B_BIN" >&2; exit 1; }
+    command -v node >/dev/null 2>&1 || { echo "Node.js not found. Required for E2B backend." >&2; exit 1; }
+  else
+    command -v docker >/dev/null 2>&1 || { echo "Docker not found. Install Docker or remove --sandbox." >&2; exit 1; }
+    docker info >/dev/null 2>&1 || { echo "Docker daemon not running. Start Docker or remove --sandbox." >&2; exit 1; }
+    if ! docker image inspect "$SANDBOX_IMAGE" >/dev/null 2>&1; then
+      echo "Docker image not found: $SANDBOX_IMAGE" >&2
+      echo "Build it: docker build -t $SANDBOX_IMAGE -f templates/Dockerfile.sandbox ." >&2
+      exit 1
+    fi
+  fi
+fi
+
+if [ "$SANDBOX_BACKEND" = "e2b" ]; then
+  e2b_cleanup() { :; }
+  trap 'e2b_cleanup' EXIT INT TERM
+fi
+
+git -C "$REPO_PATH" rev-parse --git-dir >/dev/null 2>&1 || { echo "Not a git repo: $REPO_PATH" >&2; exit 1; }
+CURRENT_BRANCH="$(git -C "$REPO_PATH" branch --show-current)"
+[ -n "$CURRENT_BRANCH" ] || { echo "Detached HEAD. Checkout a branch first." >&2; exit 1; }
+
+if [ "$ALLOW_MAIN" -ne 1 ] && { [ "$CURRENT_BRANCH" = "main" ] || [ "$CURRENT_BRANCH" = "master" ]; }; then
+  echo "On $CURRENT_BRANCH. Ralph recommends a work branch."
+  default_branch="ralph/$(date +%Y%m%d)"
+  printf "Create a new branch now? [Y/n]: "
+  read -r choice
+  case "$choice" in
+    n|N|no|NO)
+      echo "Refusing to run on main/master. Use --allow-main to override." >&2
+      exit 1
+      ;;
+    *)
+      printf "Branch name [%s]: " "$default_branch"
+      read -r branch_name
+      branch_name="${branch_name:-$default_branch}"
+      if ! git -C "$REPO_PATH" checkout -b "$branch_name"; then
+        echo "Failed to create branch: $branch_name" >&2
+        exit 1
+      fi
+      CURRENT_BRANCH="$branch_name"
+      ;;
+  esac
+fi
+
+if ! RALPH_HOME="$(find_templates_dir)"; then
+  echo "Could not find templates. Set RALPH_HOME or RALPH_TOOL_DIR." >&2
+  exit 1
+fi
+
+TEMPLATE_DIR="$RALPH_HOME/templates"
+required_templates=(
+  "$TEMPLATE_DIR/PROMPT_build.overlay.md"
+  "$TEMPLATE_DIR/PROMPT_plan.overlay.md"
+  "$TEMPLATE_DIR/PROMPT_discover.overlay.md"
+  "$TEMPLATE_DIR/PROMPT_discover_bmad.overlay.md"
+  "$TEMPLATE_DIR/PROMPT_discover_bmad_extended.overlay.md"
+  "$TEMPLATE_DIR/AGENTS.md"
+  "$TEMPLATE_DIR/IMPLEMENTATION_PLAN.md"
+  "$TEMPLATE_DIR/prd.json"
+  "$TEMPLATE_DIR/progress.txt"
+  "$TEMPLATE_DIR/guardrails.md"
+)
+for tpl in "${required_templates[@]}"; do
+  [ -f "$tpl" ] || { echo "Missing template: $tpl" >&2; exit 1; }
+done
+
+STATE_ROOT="${RALPH_STATE_DIR:-$HOME/.ralph/state}"
+OVERLAY_ROOT="${RALPH_OVERLAY_DIR:-/tmp/ralph}"
+REPO_NAME="$(basename "$REPO_PATH")"
+if [ -n "${RALPH_STATE_KEY:-}" ]; then
+  REPO_KEY="$RALPH_STATE_KEY"
+else
+  REPO_HASH="$(hash_path "$REPO_PATH")"
+  [ "$REPO_HASH" != "missing_hash_tool" ] || { echo "Missing hash tool (shasum or md5). Set RALPH_STATE_KEY to override." >&2; exit 1; }
+  REPO_KEY="${REPO_NAME}-${REPO_HASH}"
+fi
+
+STATE_DIR="$STATE_ROOT/$REPO_KEY"
+OVERLAY_DIR="$OVERLAY_ROOT/$REPO_KEY"
+PROJECT_DIR="$OVERLAY_DIR/project"
+E2B_SANDBOX_LOCKFILE="$STATE_DIR/.e2b-sandbox-id"
+
+if [ "$CLEAN_MODE" -eq 1 ]; then
+  echo "This will remove:"
+  [ -d "$STATE_DIR" ] && echo "  State: $STATE_DIR"
+  [ -d "$OVERLAY_DIR" ] && echo "  Overlay: $OVERLAY_DIR"
+  local_marker="Generated by ralph-run from $STATE_DIR/AGENTS.md"
+  for instruction_name in CLAUDE.md AGENTS.md; do
+    local_instruction="$REPO_PATH/$instruction_name"
+    if [ -f "$local_instruction" ] && grep -q "$local_marker" "$local_instruction" 2>/dev/null; then
+      echo "  $instruction_name: $local_instruction (auto-generated)"
+    fi
+  done
+  if [ ! -d "$STATE_DIR" ] && [ ! -d "$OVERLAY_DIR" ]; then
+    echo "  (nothing to clean)"
+    exit 0
+  fi
+  if [ "$FORCE_MODE" -ne 1 ]; then
+    printf "Proceed? [y/N]: "
+    read -r confirm
+  else
+    confirm="y"
+  fi
+  case "$confirm" in
+    y|Y|yes|YES)
+      [ -d "$STATE_DIR" ] && rm -rf "$STATE_DIR" && echo "Removed $STATE_DIR"
+      [ -d "$OVERLAY_DIR" ] && rm -rf "$OVERLAY_DIR" && echo "Removed $OVERLAY_DIR"
+      for instruction_name in CLAUDE.md AGENTS.md; do
+        local_instruction="$REPO_PATH/$instruction_name"
+        if [ -f "$local_instruction" ] && grep -q "$local_marker" "$local_instruction" 2>/dev/null; then
+          rm "$local_instruction" && echo "Removed $local_instruction"
+        fi
+      done
+      echo "Clean complete."
+      ;;
+    *)
+      echo "Aborted."
+      ;;
+  esac
+  exit 0
+fi
+
+mkdir -p "$STATE_DIR" "$OVERLAY_DIR"
+[ ! -e "$PROJECT_DIR" ] || [ -L "$PROJECT_DIR" ] || { echo "Project path exists and is not a symlink: $PROJECT_DIR" >&2; exit 1; }
+ln -sfn "$REPO_PATH" "$PROJECT_DIR"
+
+RALPH_QUIET_BIN=""
+if [ -f "$SCRIPT_DIR/ralph-quiet" ]; then
+  RALPH_QUIET_BIN="$SCRIPT_DIR/ralph-quiet"
+elif command -v ralph-quiet >/dev/null 2>&1; then
+  RALPH_QUIET_BIN="$(command -v ralph-quiet)"
+fi
+if [ -n "$RALPH_QUIET_BIN" ]; then
+  ln -sfn "$RALPH_QUIET_BIN" "$OVERLAY_DIR/ralph-quiet"
+else
+  echo "Warning: ralph-quiet not found. Output filtering unavailable." >&2
+fi
+
+if [ "$SANDBOX_MODE" -eq 1 ]; then
+  PROMPT_PROJECT_DIR="/workspace"
+  PROMPT_STATE_DIR="/state"
+else
+  PROMPT_PROJECT_DIR="$PROJECT_DIR"
+  PROMPT_STATE_DIR="$STATE_DIR"
+fi
+
+copy_if_missing "$TEMPLATE_DIR/AGENTS.md" "$STATE_DIR/AGENTS.md"
+copy_if_missing "$TEMPLATE_DIR/IMPLEMENTATION_PLAN.md" "$STATE_DIR/IMPLEMENTATION_PLAN.md"
+copy_if_missing "$TEMPLATE_DIR/prd.json" "$STATE_DIR/prd.json"
+copy_if_missing "$TEMPLATE_DIR/progress.txt" "$STATE_DIR/progress.txt"
+copy_if_missing "$TEMPLATE_DIR/guardrails.md" "$STATE_DIR/guardrails.md"
+ensure_backpressure_state "$STATE_DIR/AGENTS.md"
+ensure_planning_state "$STATE_DIR/IMPLEMENTATION_PLAN.md"
+
+BUILD_PROMPT="$OVERLAY_DIR/PROMPT_build.runtime.md"
+PLAN_PROMPT="$OVERLAY_DIR/PROMPT_plan.runtime.md"
+DISCOVER_PROMPT="$OVERLAY_DIR/PROMPT_discover.runtime.md"
+DISCOVER_BMAD_PROMPT="$OVERLAY_DIR/PROMPT_discover_bmad.runtime.md"
+DISCOVER_BMAD_EXTENDED_PROMPT="$OVERLAY_DIR/PROMPT_discover_bmad_extended.runtime.md"
+TUI_BUILD_PROMPT="$OVERLAY_DIR/ralph-tui-build.runtime.md"
+TUI_PLAN_PROMPT="$OVERLAY_DIR/ralph-tui-plan.runtime.md"
+LOOP_STATE_FILE="$STATE_DIR/loop.txt"
+
+if [ "$SANDBOX_MODE" -eq 1 ] && [ "$SANDBOX_BACKEND" = "e2b" ]; then
+  render_prompt "$TEMPLATE_DIR/PROMPT_build_e2b.overlay.md" "$BUILD_PROMPT"
+else
+  render_prompt "$TEMPLATE_DIR/PROMPT_build.overlay.md" "$BUILD_PROMPT"
+fi
+render_prompt "$TEMPLATE_DIR/PROMPT_plan.overlay.md" "$PLAN_PROMPT"
+render_prompt "$TEMPLATE_DIR/PROMPT_discover.overlay.md" "$DISCOVER_PROMPT"
+render_prompt "$TEMPLATE_DIR/PROMPT_discover_bmad.overlay.md" "$DISCOVER_BMAD_PROMPT"
+render_prompt "$TEMPLATE_DIR/PROMPT_discover_bmad_extended.overlay.md" "$DISCOVER_BMAD_EXTENDED_PROMPT"
+render_prompt "$TEMPLATE_DIR/ralph-tui-build.prompt.md" "$TUI_BUILD_PROMPT"
+render_prompt "$TEMPLATE_DIR/ralph-tui-plan.prompt.md" "$TUI_PLAN_PROMPT"
+
+if [ ! -f "$LOOP_STATE_FILE" ]; then
+  {
+    echo "last_iteration=0"
+    echo "last_status=never"
+    echo "last_run_utc=never"
+    echo "stuck_task_id="
+    echo "stuck_count=0"
+    echo "last_output_hash="
+    echo "output_repeat_count=0"
+  } > "$LOOP_STATE_FILE"
+fi
+
+if [ -z "${RALPH_AGENT_CMD_HTL:-}" ] || [ -z "${RALPH_AGENT_CMD_AFK:-}" ] || [ -z "${RALPH_AGENT_CMD_INTERACTIVE:-}" ]; then
+  if ! detected_agent_cmds="$(detect_agent_defaults)"; then
+    echo "No supported agent found in PATH. Install claude, codex, or pi, or set RALPH_AGENT_CMD_*." >&2
+    exit 1
+  fi
+  old_ifs="$IFS"
+  IFS=$'\n'
+  set -- $detected_agent_cmds
+  IFS="$old_ifs"
+  detected_htl_cmd="${1:-}"
+  detected_afk_cmd="${2:-}"
+  detected_interactive_cmd="${3:-}"
+fi
+
+HTL_CMD_STR="${RALPH_AGENT_CMD_HTL:-${detected_htl_cmd:-}}"
+AFK_CMD_STR="${RALPH_AGENT_CMD_AFK:-${detected_afk_cmd:-}}"
+INTERACTIVE_CMD_STR="${RALPH_AGENT_CMD_INTERACTIVE:-${detected_interactive_cmd:-}}"
+
+HTL_CMD_STR="$(augment_codex_exec_command "$HTL_CMD_STR")"
+AFK_CMD_STR="$(augment_codex_exec_command "$AFK_CMD_STR")"
+
+if [[ "$AFK_CMD_STR" == *"codex exec"* ]] && [[ "$AFK_CMD_STR" == *"--full-auto"* ]]; then
+  [[ "$AFK_CMD_STR" == *"--skip-git-repo-check"* ]] || AFK_CMD_STR="$AFK_CMD_STR --skip-git-repo-check"
+fi
+if [[ "$HTL_CMD_STR" == *"codex exec"* ]]; then
+  [[ "$HTL_CMD_STR" == *"--skip-git-repo-check"* ]] || HTL_CMD_STR="$HTL_CMD_STR --skip-git-repo-check"
+fi
+
+ensure_agent_instructions "$REPO_PATH"
+
+if [ "$PRINT_TUI_SNIPPET" -eq 1 ]; then
+  cat <<EOF
+@${STATE_DIR}/prd.json @${STATE_DIR}/progress.txt @${STATE_DIR}/AGENTS.md
+1. Pick the highest priority PRD item where passes=false.
+2. Implement ONLY that item.
+3. Run all backpressure commands from AGENTS.md.
+4. Commit using: feat: [ID] - [Title]
+5. Set passes=true and append to progress.txt.
+If all passes=true, output <promise>COMPLETE</promise>.
+EOF
+  exit 0
+fi
+
+if [ "$SETUP_NOTIFICATIONS" -eq 1 ]; then
+  setup_notifications
+  exit 0
+fi
+if [ "$NOTIFY_TEST" -eq 1 ]; then
+  send_notification "Ralph Test" "This is a test notification."
+  echo "Sent test notification (if configured)."
+  exit 0
+fi
+
+[ "$AUTO_BACKPRESSURE" -eq 1 ] && auto_configure_backpressure
+if [ -n "$LOAD_PRD_PATH" ]; then
+  load_prd_into_state "$LOAD_PRD_PATH"
+  planning_set_status "$(planning_state_file)" "unset" "prd-loaded"
+fi
+
+if [ "$SETUP_ONLY" -eq 1 ]; then
+  echo "Overlay: $OVERLAY_DIR"
+  echo "Project: $PROJECT_DIR"
+  echo "State: $STATE_DIR"
+  exit 0
+fi
+
+if [ -n "$LOAD_PRD_PATH" ] && [ "$MODE_EXPLICIT" -eq 0 ] && [ "$RUN_ONCE" -eq 0 ] && [ "$ITERATIONS" -eq 0 ] && [ "$PLAN_ONLY" -eq 0 ] && [ "$PRINT_STATUS" -eq 0 ] && [ "$SETUP_NOTIFICATIONS" -eq 0 ] && [ "$NOTIFY_TEST" -eq 0 ] && [ "$INIT_MODE" -eq 0 ] && [ "$NEXT_MODE" -eq 0 ] && [ "$DOCTOR_MODE" -eq 0 ] && [ "$PRINT_TUI_SNIPPET" -eq 0 ]; then
+  exit 0
+fi
+
+if [ "$PRINT_STATUS" -eq 1 ]; then
+  print_status
+  exit 0
+fi
+if [ "$INIT_MODE" -eq 1 ]; then
+  run_init
+  exit 0
+fi
+if [ "$DOCTOR_MODE" -eq 1 ]; then
+  run_doctor
+  exit 0
+fi
+if [ "$NEXT_MODE" -eq 1 ]; then
+  run_next
+  exit 0
+fi
+if [ "$PLAN_ONLY" -eq 1 ]; then
+  [ -d "$REPO_PATH/specs" ] || { echo "Missing specs/ in $REPO_PATH. Plan-only requires specs/." >&2; exit 1; }
+  run_agent_once "$PLAN_PROMPT"
+  exit 0
+fi
+
+case "$MODE" in
+  discover) run_agent_once "$DISCOVER_PROMPT" 1 ;;
+  discover-bmad) run_agent_once "$DISCOVER_BMAD_PROMPT" 1 ;;
+  discover-bmad-extended) run_agent_once "$DISCOVER_BMAD_EXTENDED_PROMPT" 1 ;;
+  plan) run_agent_once "$PLAN_PROMPT" ;;
+  build)
+    if [ "$ITERATIONS" -gt 0 ]; then
+      run_agent_loop "$BUILD_PROMPT" "$ITERATIONS"
+    else
+      run_agent_once "$BUILD_PROMPT"
+    fi
+    ;;
+  *)
+    echo "Unknown mode: $MODE" >&2
+    exit 1
+    ;;
+esac

@@ -1,0 +1,144 @@
+#!/bin/bash
+# ABOUTME: Installs ralph-run binaries to ~/bin and copies runtime assets to ~/.ralph/tool.
+# ABOUTME: Handles PATH detection and offers guidance if ~/bin is not on PATH.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+BIN_DIR="$HOME/bin"
+TOOL_DIR="$HOME/.ralph/tool"
+TEMPLATES_DEST="$TOOL_DIR/templates"
+LIB_DEST="$TOOL_DIR/lib"
+SCRIPTS_DEST="$TOOL_DIR/scripts"
+VERSION_DEST="$TOOL_DIR/VERSION"
+
+find_tool_root() {
+  local candidates=()
+  if [ -n "${RALPH_HOME:-}" ]; then
+    candidates+=("$(cd "$RALPH_HOME" && pwd)")
+  fi
+  if [ -n "${RALPH_TOOL_DIR:-}" ]; then
+    candidates+=("$(cd "$RALPH_TOOL_DIR" && pwd)")
+  fi
+  candidates+=("$(pwd)")
+  candidates+=("$(cd "$SCRIPT_DIR/.." && pwd)")
+
+  local base
+  for base in "${candidates[@]}"; do
+    if [ -d "$base/templates" ] && [ -d "$base/lib/ralph" ] && [ -d "$base/scripts" ] && [ -f "$base/bin/ralph-run" ]; then
+      echo "$base"
+      return 0
+    fi
+  done
+  return 1
+}
+
+TEMPLATES_SRC=""
+LIB_SRC=""
+SCRIPTS_SRC=""
+RALPH_RUN_SRC=""
+RALPH_QUIET_SRC=""
+RALPH_E2B_SRC=""
+VERSION_SRC=""
+
+if TOOL_ROOT="$(find_tool_root)"; then
+  TEMPLATES_SRC="$TOOL_ROOT/templates"
+  LIB_SRC="$TOOL_ROOT/lib"
+  SCRIPTS_SRC="$TOOL_ROOT/scripts"
+  RALPH_RUN_SRC="$TOOL_ROOT/bin/ralph-run"
+  VERSION_SRC="$TOOL_ROOT/VERSION"
+  if [ -f "$TOOL_ROOT/bin/ralph-quiet" ]; then
+    RALPH_QUIET_SRC="$TOOL_ROOT/bin/ralph-quiet"
+  fi
+  if [ -f "$TOOL_ROOT/bin/ralph-e2b" ]; then
+    RALPH_E2B_SRC="$TOOL_ROOT/bin/ralph-e2b"
+  fi
+elif [ -d "$TEMPLATES_DEST" ] && [ -d "$LIB_DEST/ralph" ] && [ -d "$SCRIPTS_DEST" ] && [ -f "$BIN_DIR/ralph-run" ]; then
+  TEMPLATES_SRC="$TEMPLATES_DEST"
+  LIB_SRC="$LIB_DEST"
+  SCRIPTS_SRC="$SCRIPTS_DEST"
+  RALPH_RUN_SRC="$BIN_DIR/ralph-run"
+  VERSION_SRC="$VERSION_DEST"
+  if [ -f "$BIN_DIR/ralph-quiet" ]; then
+    RALPH_QUIET_SRC="$BIN_DIR/ralph-quiet"
+  fi
+  if [ -f "$BIN_DIR/ralph-e2b" ]; then
+    RALPH_E2B_SRC="$BIN_DIR/ralph-e2b"
+  fi
+else
+  echo "Missing runtime assets. Run from the tool repo or set RALPH_HOME/RALPH_TOOL_DIR." >&2
+  exit 1
+fi
+
+mkdir -p "$BIN_DIR" "$TEMPLATES_DEST" "$LIB_DEST" "$SCRIPTS_DEST"
+
+install_binary() {
+  local src="$1"
+  local dest="$2"
+  local name
+  name="$(basename "$dest")"
+  if [ "$src" = "$dest" ]; then
+    return 0
+  fi
+  local tmpfile
+  tmpfile="$(mktemp "/tmp/${name}.tmp.XXXXXX")"
+  cp "$src" "$tmpfile"
+  chmod +x "$tmpfile"
+  if ! mv -f "$tmpfile" "$dest"; then
+    rm -f "$dest" || true
+    if ! mv -f "$tmpfile" "$dest"; then
+      if ! cp "$tmpfile" "$dest"; then
+        echo "Failed to install to $dest (permission issue)." >&2
+        echo "Try: xattr -d com.apple.provenance $dest" >&2
+        exit 1
+      fi
+      rm -f "$tmpfile"
+    fi
+  fi
+  chmod +x "$dest"
+}
+
+install_binary "$RALPH_RUN_SRC" "$BIN_DIR/ralph-run"
+
+if [ -n "$RALPH_QUIET_SRC" ]; then
+  install_binary "$RALPH_QUIET_SRC" "$BIN_DIR/ralph-quiet"
+fi
+if [ -n "$RALPH_E2B_SRC" ]; then
+  install_binary "$RALPH_E2B_SRC" "$BIN_DIR/ralph-e2b"
+fi
+
+copy_tree() {
+  local src="$1"
+  local dest="$2"
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -a "$src/" "$dest/"
+  elif [ "$src" != "$dest" ]; then
+    cp -R -p "$src/." "$dest/"
+  fi
+}
+
+copy_tree "$TEMPLATES_SRC" "$TEMPLATES_DEST"
+copy_tree "$LIB_SRC" "$LIB_DEST"
+copy_tree "$SCRIPTS_SRC" "$SCRIPTS_DEST"
+if [ -n "$VERSION_SRC" ] && [ -f "$VERSION_SRC" ]; then
+  cp "$VERSION_SRC" "$VERSION_DEST"
+fi
+
+echo "Installed ralph-run to $BIN_DIR/ralph-run"
+if [ -f "$BIN_DIR/ralph-quiet" ]; then
+  echo "Installed ralph-quiet to $BIN_DIR/ralph-quiet"
+fi
+if [ -f "$BIN_DIR/ralph-e2b" ]; then
+  echo "Installed ralph-e2b to $BIN_DIR/ralph-e2b"
+fi
+echo "Installed templates to $TEMPLATES_DEST"
+echo "Installed runtime libraries to $LIB_DEST"
+echo "Installed helper scripts to $SCRIPTS_DEST"
+if [ -f "$VERSION_DEST" ]; then
+  echo "Installed version file to $VERSION_DEST"
+fi
+
+echo ""
+if ! echo "$PATH" | tr ':' '\n' | grep -qx "$BIN_DIR"; then
+  echo "Note: $BIN_DIR is not on PATH. Add this to your shell profile:"
+  echo "  export PATH=\"$BIN_DIR:\$PATH\""
+fi

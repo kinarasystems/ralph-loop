@@ -1,0 +1,46 @@
+{
+  "name": "ralph-loop",
+  "version": "0.1.0",
+  "description": "Opinionated overlay harness for Ralph-style coding loops with Claude Code, Codex, Docker, and E2B support.",
+  "license": "MIT",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kinarasystems/ralph-loop.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kinarasystems/ralph-loop/issues"
+  },
+  "homepage": "https://github.com/kinarasystems/ralph-loop#readme",
+  "type": "commonjs",
+  "keywords": [
+    "ralph",
+    "claude-code",
+    "codex",
+    "agent",
+    "overlay",
+    "loop"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "schema",
+    "scripts",
+    "templates",
+    "README.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "bash tests/run-all.sh",
+    "test:verbose": "bash tests/run-all.sh --verbose",
+    "smoke": "bash scripts/smoke-test.sh",
+    "version:check": "bash scripts/check-version.sh"
+  },
+  "dependencies": {
+    "e2b": "^2.13.0"
+  }
+}

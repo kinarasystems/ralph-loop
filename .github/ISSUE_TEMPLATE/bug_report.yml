@@ -1,0 +1,48 @@
+name: Bug report
+description: Report a reproducible problem in ralph-loop
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What happened and what did you expect instead?
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, shell, agent runtime, sandbox mode
+      placeholder: macOS 15, zsh, Codex, local
+    validations:
+      required: true
+  - type: dropdown
+    id: repo_layout
+    attributes:
+      label: Repo layout
+      options:
+        - Standard checkout
+        - Git worktree
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command run
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: ralph-run --doctor output
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+    validations:
+      required: true

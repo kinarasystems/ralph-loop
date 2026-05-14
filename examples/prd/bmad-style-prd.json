@@ -1,0 +1,81 @@
+{
+  "schemaVersion": "2.0",
+  "branchName": "ralph/example-bmad",
+  "task": {
+    "title": "Improve onboarding completion",
+    "source": {
+      "type": "discovery",
+      "issueRef": "DISC-42"
+    }
+  },
+  "repoContext": {
+    "summary": "Onboarding drops off before workspace creation. The app already has account signup, email verification, and a partially implemented setup wizard.",
+    "keyFiles": [
+      {
+        "path": "src/onboarding/Wizard.tsx",
+        "whyItMatters": "Primary wizard flow"
+      },
+      {
+        "path": "src/api/workspaces.ts",
+        "whyItMatters": "Workspace bootstrap API"
+      },
+      {
+        "path": "docs/metrics/onboarding.md",
+        "whyItMatters": "Existing funnel definition and success metrics"
+      }
+    ],
+    "constraints": [
+      "Keep the first iteration focused on the onboarding drop-off",
+      "Do not broaden scope into general workspace management"
+    ]
+  },
+  "userStories": [
+    {
+      "id": "US-101",
+      "title": "Create the first workspace during onboarding",
+      "priority": 1,
+      "acceptanceCriteria": [
+        "New users can create a workspace without leaving onboarding",
+        "Validation errors are shown inline",
+        "Successful creation advances the user to the next onboarding step"
+      ],
+      "passes": false,
+      "storyIntent": "Improve onboarding completion by removing the need to leave the setup flow to create the first workspace.",
+      "implementationHints": [
+        "Reuse the existing wizard structure instead of creating a separate screen",
+        "Keep validation close to the current form fields"
+      ],
+      "testStrategy": [
+        "Add a happy-path onboarding flow test",
+        "Add inline validation coverage for bad input"
+      ],
+      "risks": [
+        "Mixing onboarding state and workspace bootstrap state in a brittle way"
+      ],
+      "notes": "Core path from discovery; highest leverage item."
+    },
+    {
+      "id": "US-102",
+      "title": "Track onboarding completion metrics",
+      "priority": 2,
+      "acceptanceCriteria": [
+        "Workspace-created event is emitted once per successful onboarding flow",
+        "Event includes a stable user identifier and funnel step metadata"
+      ],
+      "passes": false,
+      "storyIntent": "Measure whether the onboarding change improves completion rather than relying on anecdotal feedback.",
+      "implementationHints": [
+        "Reuse the existing analytics/event infrastructure if present",
+        "Emit only one event for a successful onboarding completion"
+      ],
+      "testStrategy": [
+        "Add a unit or integration test around emitted event payloads",
+        "Verify duplicate success events are not emitted for one completion"
+      ],
+      "risks": [
+        "Inconsistent event naming or duplicate emission"
+      ],
+      "notes": "Needed to validate impact after rollout."
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+name: Feature request
+description: Propose a scoped improvement to the overlay harness
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow gap
+      description: What user workflow is blocked or painful today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope fit
+      description: Explain how this stays within the overlay-harness focus.
+    validations:
+      required: true

@@ -1,0 +1,240 @@
+#!/usr/bin/env node
+/**
+ * ralph-e2b — E2B sandbox helper for ralph-run
+ *
+ * Commands:
+ *   create   Create a sandbox, print sandbox ID
+ *   list     List sandboxes as JSON
+ *   upload   Upload files/dirs to sandbox
+ *   run      Run a command in sandbox
+ *   download Download files from sandbox
+ *   kill     Destroy sandbox
+ *
+ * Usage:
+ *   ralph-e2b create [--timeout MS]
+ *   ralph-e2b list
+ *   ralph-e2b upload SANDBOX_ID LOCAL_PATH REMOTE_PATH
+ *   ralph-e2b run SANDBOX_ID 'COMMAND_STRING' [--timeout MS] [--stdin FILE]
+ *   ralph-e2b download SANDBOX_ID REMOTE_PATH LOCAL_PATH
+ *   ralph-e2b kill SANDBOX_ID
+ *
+ * Env: E2B_API_KEY (required)
+ */
+
+const fs = require("fs");
+const path = require("path");
+
+// Resolve e2b from ralph-loop's node_modules or global
+const scriptDir = path.dirname(fs.realpathSync(__filename));
+const ralphRoot = path.resolve(scriptDir, "..");
+const localE2B = path.join(ralphRoot, "node_modules", "e2b");
+const { Sandbox } = fs.existsSync(localE2B) ? require(localE2B) : require("e2b");
+
+const args = process.argv.slice(2);
+const cmd = args[0];
+
+function excludedNames() {
+  const raw = process.env.RALPH_E2B_EXCLUDE_NAMES || "";
+  return new Set(raw.split(":").filter(Boolean));
+}
+
+function shouldSkip(relativePath, entryName) {
+  const names = excludedNames();
+  if (names.has(entryName)) return true;
+  if (!relativePath) return false;
+  return relativePath.split("/").some((part) => names.has(part));
+}
+
+function getArg(name, defaultVal) {
+  const idx = args.indexOf(name);
+  if (idx === -1) return defaultVal;
+  return args[idx + 1];
+}
+
+function hasArg(name) {
+  return args.indexOf(name) !== -1;
+}
+
+async function uploadDir(sbx, localDir, remoteDir, relativeDir = "") {
+  const entries = fs.readdirSync(localDir, { withFileTypes: true });
+  for (const entry of entries) {
+    const localPath = path.join(localDir, entry.name);
+    const remotePath = `${remoteDir}/${entry.name}`;
+    const relativePath = relativeDir ? `${relativeDir}/${entry.name}` : entry.name;
+    if (shouldSkip(relativePath, entry.name)) continue;
+    if (entry.isDirectory()) {
+      await sbx.commands.run(`mkdir -p "${remotePath}"`);
+      await uploadDir(sbx, localPath, remotePath, relativePath);
+    } else {
+      const content = fs.readFileSync(localPath);
+      await sbx.files.write(remotePath, content);
+    }
+  }
+}
+
+async function downloadFile(sbx, remotePath, localPath) {
+  try {
+    const content = await sbx.files.read(remotePath);
+    fs.mkdirSync(path.dirname(localPath), { recursive: true });
+    fs.writeFileSync(localPath, content);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function downloadPath(sbx, remotePath, localPath) {
+  try {
+    const entries = await sbx.files.list(remotePath);
+    fs.mkdirSync(localPath, { recursive: true });
+    for (const entry of entries) {
+      const entryRemotePath = entry.path || `${remotePath}/${entry.name}`;
+      const entryLocalPath = path.join(localPath, entry.name);
+      if (entry.type === "dir") {
+        await downloadPath(sbx, entryRemotePath, entryLocalPath);
+      } else {
+        const ok = await downloadFile(sbx, entryRemotePath, entryLocalPath);
+        if (!ok) {
+          return false;
+        }
+      }
+    }
+    return true;
+  } catch (e) {
+    return downloadFile(sbx, remotePath, localPath);
+  }
+}
+
+async function main() {
+  if (!process.env.E2B_API_KEY) {
+    console.error("E2B_API_KEY not set");
+    process.exit(1);
+  }
+
+  switch (cmd) {
+    case "create": {
+      const timeout = parseInt(getArg("--timeout", "600000"));
+      const sbx = await Sandbox.create({ timeoutMs: timeout });
+      // Set up git identity
+      await sbx.commands.run('git config --global user.email "agent@e2b.sandbox" && git config --global user.name "Ralph Agent"');
+      // Print sandbox ID for caller to capture
+      console.log(sbx.sandboxId);
+      break;
+    }
+
+    case "list": {
+      const sandboxes = [];
+      const paginator = Sandbox.list();
+      while (paginator.hasNext) {
+        const items = await paginator.nextItems();
+        for (const item of items) {
+          sandboxes.push({
+            sandboxId: item.sandboxId,
+            startedAt: item.startedAt,
+            endAt: item.endAt,
+            state: item.state,
+            metadata: item.metadata || {},
+          });
+        }
+      }
+      console.log(JSON.stringify(sandboxes, null, 2));
+      break;
+    }
+
+    case "upload": {
+      const sbxId = args[1];
+      const localPath = args[2];
+      const remotePath = args[3];
+      const sbx = await Sandbox.connect(sbxId);
+      const stat = fs.statSync(localPath);
+      if (stat.isDirectory()) {
+        await sbx.commands.run(`mkdir -p "${remotePath}"`);
+        await uploadDir(sbx, localPath, remotePath);
+      } else {
+        const dir = path.dirname(remotePath);
+        await sbx.commands.run(`mkdir -p "${dir}"`);
+        const content = fs.readFileSync(localPath);
+        await sbx.files.write(remotePath, content);
+      }
+      console.log("ok");
+      break;
+    }
+
+    case "run": {
+      const sbxId = args[1];
+      // Command is a single string argument (shell command to execute in sandbox).
+      // Caller is responsible for quoting/escaping. This preserves argument boundaries
+      // correctly — no flattening of argv that could break spaces or metacharacters.
+      if (!args[2]) {
+        console.error("Usage: ralph-e2b run SANDBOX_ID COMMAND [--timeout MS] [--stdin FILE]");
+        process.exit(2);
+      }
+      let command = args[2];
+      // Remaining positional args (if any) are appended for backward compat
+      let i = 3;
+      while (i < args.length && !args[i].startsWith("--")) {
+        command += " " + args[i];
+        i++;
+      }
+      const timeout = parseInt(getArg("--timeout", "600000"));
+      const stdinFile = getArg("--stdin", null);
+
+      const sbx = await Sandbox.connect(sbxId);
+
+      if (stdinFile) {
+        const stdinContent = fs.readFileSync(stdinFile, "utf-8");
+        await sbx.files.write("/tmp/ralph-stdin.txt", stdinContent);
+        command = `${command} < /tmp/ralph-stdin.txt`;
+      }
+
+      // Use try/catch to handle non-zero exits while still printing output
+      try {
+        const result = await sbx.commands.run(command, { timeoutMs: timeout });
+        process.stdout.write(result.stdout || "");
+        if (result.stderr) process.stderr.write(result.stderr);
+        process.exit(result.exitCode);
+      } catch (err) {
+        // CommandExitError contains the result
+        if (err.result) {
+          process.stdout.write(err.result.stdout || "");
+          if (err.result.stderr) process.stderr.write(err.result.stderr);
+          process.exit(err.result.exitCode || 1);
+        }
+        throw err;
+      }
+      break;
+    }
+
+    case "download": {
+      const sbxId = args[1];
+      const remotePath = args[2];
+      const localPath = args[3];
+      const sbx = await Sandbox.connect(sbxId);
+      const ok = await downloadPath(sbx, remotePath, localPath);
+      if (!ok) {
+        console.error(`Failed to download: ${remotePath}`);
+        process.exit(1);
+      }
+      console.log("ok");
+      break;
+    }
+
+    case "kill": {
+      const sbxId = args[1];
+      const sbx = await Sandbox.connect(sbxId);
+      await sbx.kill();
+      console.log("ok");
+      break;
+    }
+
+    default:
+      console.error(`Unknown command: ${cmd}`);
+      console.error("Usage: ralph-e2b create|list|upload|run|download|kill ...");
+      process.exit(1);
+  }
+}
+
+main().catch((err) => {
+  console.error(`ralph-e2b error: ${err.message}`);
+  process.exit(1);
+});

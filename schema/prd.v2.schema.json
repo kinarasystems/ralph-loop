@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ralph-loop:schema:prd:v2",
+  "title": "Ralph Loop PRD v2",
+  "type": "object",
+  "required": ["schemaVersion", "branchName", "task", "repoContext", "userStories"],
+  "properties": {
+    "schemaVersion": { "const": "2.0" },
+    "branchName": { "type": "string", "minLength": 1 },
+    "task": {
+      "type": "object",
+      "required": ["title", "source"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1 },
+        "source": {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": { "type": "string", "minLength": 1 },
+            "issueRef": { "type": ["string", "null"] }
+          }
+        }
+      }
+    },
+    "repoContext": {
+      "type": "object",
+      "required": ["summary", "keyFiles", "constraints"],
+      "properties": {
+        "summary": { "type": "string" },
+        "keyFiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "whyItMatters"],
+            "properties": {
+              "path": { "type": "string" },
+              "whyItMatters": { "type": "string" }
+            }
+          }
+        },
+        "constraints": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "userStories": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "acceptanceCriteria",
+          "priority",
+          "passes",
+          "storyIntent",
+          "implementationHints",
+          "testStrategy",
+          "risks",
+          "notes"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "acceptanceCriteria": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "oneOf": [
+                { "type": "string", "minLength": 1 },
+                {
+                  "type": "object",
+                  "required": ["id", "text", "priority", "verification"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "text": { "type": "string" },
+                    "priority": { "enum": ["required", "important", "optional"] },
+                    "verification": {
+                      "type": "object",
+                      "required": ["method", "hint"],
+                      "properties": {
+                        "method": { "type": "string" },
+                        "hint": { "type": "string" }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "priority": { "type": "integer" },
+          "passes": { "enum": [false, true, "skip"] },
+          "storyIntent": { "type": "string" },
+          "implementationHints": { "type": "array", "items": { "type": "string" } },
+          "testStrategy": { "type": "array", "items": { "type": "string" } },
+          "risks": { "type": "array", "items": { "type": "string" } },
+          "notes": { "type": "string" }
+        }
+      }
+    }
+  }
+}

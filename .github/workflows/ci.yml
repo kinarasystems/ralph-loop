@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Shell syntax check
+        run: bash -n bin/ralph-run lib/ralph/*.sh scripts/*.sh tests/*.sh
+
+      - name: Version consistency
+        run: bash scripts/check-version.sh
+
+      - name: Validate example PRDs
+        run: |
+          python3 scripts/validate_prd.py examples/prd/minimal-prd.json
+          python3 scripts/validate_prd.py examples/prd/bmad-style-prd.json
+
+      - name: Run test suite
+        run: bash tests/run-all.sh
+
+      - name: Run smoke test
+        run: bash scripts/smoke-test.sh

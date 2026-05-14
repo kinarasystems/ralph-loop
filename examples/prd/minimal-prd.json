@@ -1,0 +1,49 @@
+{
+  "schemaVersion": "2.0",
+  "branchName": "ralph/example-minimal",
+  "task": {
+    "title": "Add a health endpoint",
+    "source": {
+      "type": "manual",
+      "issueRef": null
+    }
+  },
+  "repoContext": {
+    "summary": "Small web service with an existing HTTP router.",
+    "keyFiles": [
+      {
+        "path": "src/server.ts",
+        "whyItMatters": "Main route registration"
+      }
+    ],
+    "constraints": [
+      "Keep the endpoint implementation minimal",
+      "Do not change existing route behavior"
+    ]
+  },
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Expose a health check endpoint",
+      "priority": 1,
+      "acceptanceCriteria": [
+        "GET /health returns 200",
+        "Response body includes a simple status field"
+      ],
+      "passes": false,
+      "storyIntent": "Add one small operational endpoint without changing the broader server design.",
+      "implementationHints": [
+        "Register the route in the existing server bootstrap",
+        "Keep the response shape simple"
+      ],
+      "testStrategy": [
+        "Add one request-level test for GET /health",
+        "Verify status code and body shape"
+      ],
+      "risks": [
+        "Accidentally changing existing route order or middleware behavior"
+      ],
+      "notes": ""
+    }
+  ]
+}

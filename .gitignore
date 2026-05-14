@@ -1,0 +1,6 @@
+.claude/
+docs/archive/
+.mcp.json
+node_modules/
+CONTINUITY.md
+scripts/__pycache__/

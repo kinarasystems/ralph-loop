@@ -1,0 +1,8 @@
+# Ralph Progress Log
+Started: <set>
+
+## Codebase Patterns
+- (Add reusable patterns here)
+
+## Key Files
+- (List key files here)

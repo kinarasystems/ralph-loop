@@ -1,0 +1,54 @@
+{
+  "schemaVersion": "2.0",
+  "branchName": "ralph/feature",
+  "task": {
+    "title": "Replace this placeholder task summary",
+    "source": {
+      "type": "cli",
+      "issueRef": null
+    }
+  },
+  "repoContext": {
+    "summary": "Brief repo context",
+    "keyFiles": [
+      {
+        "path": "src/example.ts",
+        "whyItMatters": "Update with the main file(s) relevant to this task"
+      }
+    ],
+    "constraints": [
+      "Add repo or delivery constraints here"
+    ]
+  },
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Replace this placeholder story",
+      "acceptanceCriteria": [
+        "Add concrete criteria",
+        {
+          "id": "AC-001",
+          "text": "Optional structured criterion example",
+          "priority": "required",
+          "verification": {
+            "method": "automated-test",
+            "hint": "Describe the test or validation approach"
+          }
+        }
+      ],
+      "priority": 1,
+      "passes": false,
+      "storyIntent": "Optional: why this story matters",
+      "implementationHints": [
+        "Optional: directional implementation guidance"
+      ],
+      "testStrategy": [
+        "Optional: recommended test coverage"
+      ],
+      "risks": [
+        "Optional: known pitfalls or regression risks"
+      ],
+      "notes": ""
+    }
+  ]
+}
